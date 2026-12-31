@@ -602,3 +602,49 @@ def test_pre_label_subsidy_ai_can_override_to_commissioned(tmp_path):
     with get_session() as sess:
         row = sess.query(TenderORM).filter_by(url=tender.url).first()
         assert row.tender_type == "commissioned"
+
+
+# ---------------------------------------------------------------------------
+# Fetcher failures: one source down must not abort the run
+# ---------------------------------------------------------------------------
+
+def test_single_fetcher_failure_returns_0(tmp_path, capsys):
+    """1 つの取得元だけが失敗した場合は終了コード 0 で、サイト生成まで進む。"""
+    with patch("src.main.jst_fetch",
+               side_effect=RuntimeError("503 Service Unavailable")), \
+         patch("src.main.mext_fetch", return_value=[]), \
+         patch("src.main.nedo_fetch", return_value=[]), \
+         patch("src.main.jgrants_fetch", return_value=[]), \
+         patch("src.main.load_keywords",
+               return_value={"原子力": {"廃炉・廃棄物": ["廃炉"]}, "exclude": []}), \
+         patch("src.main.build_site") as mock_build, \
+         patch("src.main.PUBLIC_DIR", tmp_path / "public"):
+
+        sys.argv = ["main"]
+        from src.main import main
+        result = main()
+
+    mock_build.assert_called_once()
+    assert result == 0, "一部の取得元の失敗では終了コード 0 が返るはず"
+    err = capsys.readouterr().err
+    assert "FAIL: fetcher jst" in err
+    assert "::warning" in err
+
+
+def test_all_fetchers_failure_returns_1(tmp_path):
+    """全取得元が失敗した場合は終了コード 1 を返す。"""
+    boom = RuntimeError("down")
+    with patch("src.main.jst_fetch", side_effect=boom), \
+         patch("src.main.mext_fetch", side_effect=boom), \
+         patch("src.main.nedo_fetch", side_effect=boom), \
+         patch("src.main.jgrants_fetch", side_effect=boom), \
+         patch("src.main.load_keywords",
+               return_value={"原子力": {"廃炉・廃棄物": ["廃炉"]}, "exclude": []}), \
+         patch("src.main.build_site"), \
+         patch("src.main.PUBLIC_DIR", tmp_path / "public"):
+
+        sys.argv = ["main"]
+        from src.main import main
+        result = main()
+
+    assert result == 1, "全取得元の失敗時は終了コード 1 が返るはず"

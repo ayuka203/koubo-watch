@@ -125,6 +125,10 @@ def main() -> int:
         "ai_classified": 0,
         "ai_skipped": 0,
         "failed": 0,
+        # 取得元ごとの失敗（相手サイトの一時障害など）。全取得元が失敗した場合のみ
+        # 終了コード 1 にし、一部だけなら警告を出して処理を続ける。
+        "fetch_failed": [],
+        "fetchers_total": 0,
         # tender_type pre-labelling (filter.pre_label_tender_type の結果内訳)
         "tender_type_subsidy_pre_labeled": 0,  # 助成型と確定 → AI呼び出し自体をスキップ
         "tender_type_commissioned_pre_labeled": 0,  # 受注型と確定 → スコアのみ AI 算出
@@ -152,6 +156,7 @@ def main() -> int:
         ]
 
         raw_tenders = []
+        stats["fetchers_total"] = len(fetchers)
         for name, fn in fetchers:
             try:
                 results = fn()
@@ -159,7 +164,9 @@ def main() -> int:
                 raw_tenders.extend(results)
             except Exception as exc:
                 print(f"FAIL: fetcher {name}: {exc}", file=sys.stderr)
-                stats["failed"] += 1
+                # GitHub Actions のジョブ画面に警告として表示する
+                print(f"::warning title=fetcher {name} failed::{exc}", file=sys.stderr)
+                stats["fetch_failed"].append(name)
 
         stats["fetched"] = len(raw_tenders)
 
@@ -277,9 +284,30 @@ def main() -> int:
         print(f"  AI 判定:         {stats['ai_classified']}", file=sys.stderr)
         print(f"  AI スキップ:      {stats['ai_skipped']}", file=sys.stderr)
         print(f"  失敗:            {stats['failed']}", file=sys.stderr)
+        if stats["fetch_failed"]:
+            print(
+                f"  取得元の失敗:     {', '.join(stats['fetch_failed'])}",
+                file=sys.stderr,
+            )
     print(f"  サイト出力先:     {PUBLIC_DIR}", file=sys.stderr)
 
-    return 0 if stats.get("failed", 0) == 0 else 1
+    return _exit_code(stats)
+
+
+def _exit_code(stats: dict) -> int:
+    """終了コードを決める。
+
+    取得元の一部だけが失敗した場合（相手サイトの 503 など）は 0 を返し、
+    ほかの取得元の結果を DB コミット・サイト公開まで進める。
+    全取得元が失敗した場合と、取得以外の失敗（AI 判定など）は 1 を返す。
+    """
+    if stats.get("failed", 0) > 0:
+        return 1
+    total = stats.get("fetchers_total", 0)
+    fetch_failed = stats.get("fetch_failed", [])
+    if total and len(fetch_failed) >= total:
+        return 1
+    return 0
 
 
 def _run_ai_for_id(tender_id: int, stats: dict) -> None:
